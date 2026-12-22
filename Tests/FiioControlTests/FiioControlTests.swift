@@ -43,18 +43,41 @@ final class FiioControlTests: XCTestCase {
                 release.wait()
                 throw Failure.timeout
             }
+            func setVolume(_ volume: Int) throws { throw Failure.timeout }
+            func readState() throws -> DeviceState { throw Failure.timeout }
         }
         let stub = Stub()
         let controller = Controller(makeTransport: { stub })
         let completed = expectation(description: "timeout reported")
-        XCTAssertTrue(controller.send(.toggle) { result in
+        XCTAssertTrue(controller.perform(.command(.toggle)) { result in
             if case .success = result { XCTFail("timeout must be reported") }
             completed.fulfill()
         })
         XCTAssertEqual(stub.started.wait(timeout: .now() + 2), .success)
-        XCTAssertFalse(controller.send(.up) { _ in XCTFail("busy command must not run") })
+        XCTAssertFalse(controller.perform(.command(.up)) { _ in XCTFail("busy command must not run") })
         stub.release.signal()
         wait(for: [completed], timeout: 2)
         XCTAssertEqual(stub.calls, 1)
+    }
+
+    func testReadStateAndExactVolume() throws {
+        XCTAssertEqual(try FiioProtocol.readState(sequence: 0x72),
+                       [1, 0x72, 0x12, 0xe4, 0xd6, 0xc3, 0x3c, 8, 0, 0, 0, 0, 0, 0, 0, 0])
+        for value in 0...99 {
+            let frame = try FiioProtocol.setVolume(value, sequence: 0x72)
+            XCTAssertEqual(frame[8], UInt8(value))
+        }
+        XCTAssertThrowsError(try FiioProtocol.setVolume(100, sequence: 1))
+        XCTAssertThrowsError(try FiioProtocol.setVolume(-1, sequence: 1))
+        let state = try DeviceState(payload: [0x4b, 0x31, 1, 0x1c, 0x63, 0x63, 2, 0x65])
+        XCTAssertEqual(state.output, .po)
+        XCTAssertEqual(state.volume, 99)
+        XCTAssertThrowsError(try DeviceState(payload: [0x4b, 0x31, 1, 0x1c, 0x63, 0x63, 2, 0x64]))
+        var line: [UInt8] = [0x4b, 0x31, 1, 2, 33, 40, 2]
+        line.append(line.reduce(0, ^))
+        XCTAssertEqual(try DeviceState(payload: line).volume, 40)
+        line[5] = 100
+        line[7] = line.prefix(7).reduce(0, ^)
+        XCTAssertThrowsError(try DeviceState(payload: line))
     }
 }

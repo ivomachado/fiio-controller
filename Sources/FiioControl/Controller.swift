@@ -4,6 +4,8 @@ import FiioHID
 
 public protocol CommandTransport {
     func send(_ command: Command) throws
+    func setVolume(_ volume: Int) throws
+    func readState() throws -> DeviceState
 }
 
 extension FiioHID: CommandTransport {}
@@ -19,16 +21,24 @@ public final class Controller {
         self.makeTransport = makeTransport
     }
 
+    public enum Action {
+        case command(Command), volume(Int), read
+    }
+
     @discardableResult
-    public func send(_ command: Command, completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
+    public func perform(_ action: Action, completion: @escaping (Result<DeviceState?, Error>) -> Void) -> Bool {
         lock.lock()
         guard !busy else { lock.unlock(); return false }
         busy = true
         lock.unlock()
         queue.async {
-            let result = Result {
+            let result: Result<DeviceState?, Error> = Result {
                 let transport = try self.makeTransport()
-                try transport.send(command)
+                switch action {
+                case .command(let command): try transport.send(command); return nil
+                case .volume(let volume): try transport.setVolume(volume); return nil
+                case .read: return try transport.readState()
+                }
             }
             self.lock.lock()
             self.busy = false

@@ -6,52 +6,117 @@ import FiioProtocol
 @main
 struct FiioControllerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-
     var body: some Scene {
-        MenuBarExtra {
-            MenuView(model: delegate.model)
-        } label: {
+        MenuBarExtra { MenuView(model: delegate.model) } label: {
             Image(systemName: "hifireceiver")
-        }
-        .menuBarExtraStyle(.window)
+        }.menuBarExtraStyle(.window)
     }
 }
 
 @MainActor
 final class Model: ObservableObject {
-    @Published var status = "Estado do aparelho desconhecido"
-    @Published var busy = false
+    @Published private(set) var state: DeviceState?
+    @Published private(set) var status = "Estado desconhecido"
     private let controller = Controller()
     private let hud = DirectionHUD()
+    private let betterDisplay = BetterDisplayOSD()
+    private var timer: Timer?
+    private var active = false
+    private var blocked = false
+    private var busy = false
+    private var queue: [(Controller.Action, Bool)] = []
+    private var showNextRead = false
+    private var awaitingCommandRead = false
+    private var primed = false
 
-    func send(_ command: Command, showHUD: Bool = false) {
-        guard !busy else {
-            status = "Aguarde o comando anterior"
-            return
+    func start() {
+        betterDisplay.start()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
         }
+    }
+
+    func setActive(_ active: Bool) {
+        self.active = active
+        if active && !blocked { refresh() }
+        if !active { state = nil; primed = false; status = "FiiO não é a saída padrão" }
+    }
+
+    func refresh(force: Bool = false, afterAction: Bool = false) {
+        if force { blocked = false }
+        guard (active || force || afterAction), !blocked, !busy, queue.isEmpty else { return }
+        execute(.read, show: false)
+    }
+
+    func command(_ command: Command, show: Bool = false) {
+        blocked = false
+        if queue.count >= 30 { status = "Muitos comandos pendentes"; return }
+        queue.append((.command(command), show))
+        drain()
+    }
+
+    func volume(_ value: Int) {
+        guard state != nil, (0...99).contains(value) else { return }
+        blocked = false
+        // Keep the latest slider position, without queuing every drag event.
+        if let last = queue.last, case .volume = last.0 { queue.removeLast() }
+        queue.append((.volume(value), false))
+        drain()
+    }
+
+    private func drain() {
+        guard !busy, !queue.isEmpty else { return }
+        let (action, show) = queue.removeFirst()
+        execute(action, show: show)
+    }
+
+    private func execute(_ action: Controller.Action, show: Bool) {
         busy = true
-        status = "Enviando…"
-        let accepted = controller.send(command) { [weak self] result in
+        let accepted = controller.perform(action) { [weak self] result in
             guard let self else { return }
             self.busy = false
             switch result {
-            case .success:
-                self.status = "Ponte respondeu; ação não confirmada"
-                if showHUD {
-                    switch command {
-                    case .up: self.hud.show("Volume ↑")
-                    case .down: self.hud.show("Volume ↓")
-                    case .toggle: self.hud.show("Alternar saída")
-                    default: break
+            case .failure:
+                self.state = nil
+                self.primed = false
+                self.blocked = true
+                self.queue.removeAll()
+                self.showNextRead = false
+                self.status = "Falha ou timeout; clique em Atualizar"
+            case .success(let newState):
+                if let newState {
+                    let previous = self.state
+                    self.state = newState
+                    self.status = "Conectado"
+                    if self.showNextRead || (!self.awaitingCommandRead && self.primed && previous != newState) {
+                        let routeChanged = previous?.output != newState.output
+                        self.showHUD(newState, routeOnly: routeChanged)
+                    }
+                    self.showNextRead = false
+                    self.awaitingCommandRead = false
+                    self.primed = true
+                } else {
+                    self.awaitingCommandRead = true
+                    self.showNextRead = self.showNextRead || show
+                }
+                if !self.queue.isEmpty {
+                    self.drain()
+                } else if newState == nil {
+                    // Give the firmware's interface queue time to apply the action.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.refresh(afterAction: true)
                     }
                 }
-            case .failure:
-                self.status = "Falha ou tempo esgotado; confira o aparelho"
             }
         }
-        if !accepted {
-            busy = false
-            status = "Aguarde o comando anterior"
+        if !accepted { busy = false; status = "Operação ocupada" }
+    }
+
+    private func showHUD(_ state: DeviceState, routeOnly: Bool) {
+        let message = routeOnly ? state.output.rawValue : "\(state.output.rawValue) · \(state.volume)"
+        betterDisplay.show(volume: Double(state.volume), muted: nil, route: state.output.rawValue,
+                           routeOnly: routeOnly, headphones: state.output == .po) { [weak self] in
+            self?.hud.show(message)
         }
     }
 }
@@ -64,14 +129,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        model.start()
+        route.onActiveChanged = { [weak self] active in
+            Task { @MainActor [weak self] in self?.model.setActive(active) }
+        }
         route.start()
         keyTap.shouldConsume = { [route] in route.isFiioActiveSync }
         keyTap.onAction = { [weak self] action in
             Task { @MainActor [weak self] in
                 switch action {
-                case .volumeUp: self?.model.send(.up, showHUD: true)
-                case .volumeDown: self?.model.send(.down, showHUD: true)
-                case .toggleOutput: self?.model.send(.toggle, showHUD: true)
+                case .volumeUp: self?.model.command(.up, show: true)
+                case .volumeDown: self?.model.command(.down, show: true)
+                case .toggleOutput: self?.model.command(.toggle, show: true)
                 case .mute: break
                 }
             }
@@ -84,6 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct MenuView: View {
     @ObservedObject var model: Model
+    @State private var editing = false
+    @State private var sliderValue = 0.0
+    @State private var initialSliderValue = 0
+    @State private var sliderOutput: Output?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -91,32 +164,79 @@ struct MenuView: View {
                 Label("FiiO K11 R2R", systemImage: "hifireceiver").font(.headline)
                 Spacer()
                 Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                    .buttonStyle(.borderless)
-                    .help("Sair")
+                    .buttonStyle(.borderless).help("Sair")
             }
-            Text(model.status).font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("Volume −") { model.send(.down) }
-                Button("Volume +") { model.send(.up) }
-            }.disabled(model.busy)
+                Text(model.status).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Atualizar") { model.refresh(force: true) }.controlSize(.small)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Volume").fontWeight(.medium)
+                    Spacer()
+                    Text(editing ? "\(Int(sliderValue.rounded()))" : (model.state.map { "\($0.volume)" } ?? "—"))
+                        .monospacedDigit()
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "speaker.wave.2")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                    Slider(value: Binding(
+                        get: { editing ? sliderValue : Double(model.state?.volume ?? 0) },
+                        set: { sliderValue = $0 }
+                    ), in: 0...99, onEditingChanged: { isEditing in
+                        if isEditing {
+                            sliderValue = Double(model.state?.volume ?? 0)
+                            initialSliderValue = Int(sliderValue)
+                            sliderOutput = model.state?.output
+                            editing = true
+                        } else {
+                            let value = Int(sliderValue.rounded())
+                            editing = false
+                            if value != initialSliderValue, sliderOutput == model.state?.output {
+                                model.volume(value)
+                            }
+                        }
+                    })
+                    .controlSize(.large)
+                    .accessibilityLabel("Volume")
+                    .disabled(model.state == nil)
+                }
+            }
+            .padding(12)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
             HStack {
-                Button("PO") { model.send(.po) }
-                Button("LO SE") { model.send(.line) }
-                Button("Alternar") { model.send(.toggle) }
-            }.disabled(model.busy)
-            Text("⌃⌥⌘O alterna a saída. Volume e saída atuais não podem ser lidos.")
-                .font(.caption).foregroundStyle(.secondary)
+                Text("Saída atual")
+                Spacer()
+                Text(model.state?.output.rawValue ?? "—")
+                    .fontWeight(.semibold)
+            }
+            Picker("Saída", selection: Binding(
+                get: { model.state?.output },
+                set: { output in
+                    guard let output else { return }
+                    model.command(output == .po ? .po : .line)
+                }
+            )) {
+                Text("PO").tag(Optional(Output.po))
+                Text("LO SE").tag(Optional(Output.line))
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(model.state == nil)
+            Text("⌃⌥⌘O alterna a saída").font(.caption).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(width: 320)
+        .padding(16).frame(width: 320)
+        .onAppear { model.refresh(force: true) }
     }
+
 }
 
 @MainActor
 final class DirectionHUD {
     private var panel: NSPanel?
     private var dismiss: DispatchWorkItem?
-
     func show(_ message: String) {
         dismiss?.cancel()
         panel?.orderOut(nil)

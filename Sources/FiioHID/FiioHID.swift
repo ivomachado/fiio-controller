@@ -69,17 +69,34 @@ public final class FiioHID {
     }
 
     public func send(_ command: Command) throws {
+        try prepare()
+        let seq = nextSequence()
+        _ = try exchange(FiioProtocol.report(command, sequence: seq), sequence: seq, preflight: false)
+    }
+
+    public func setVolume(_ volume: Int) throws {
+        try prepare()
+        let seq = nextSequence()
+        _ = try exchange(FiioProtocol.setVolume(volume, sequence: seq), sequence: seq, preflight: false)
+    }
+
+    public func readState() throws -> DeviceState {
+        try prepare()
+        let seq = nextSequence()
+        let payload = try exchange(FiioProtocol.readState(sequence: seq), sequence: seq, preflight: true, checkHeader: false)
+        return try DeviceState(payload: payload)
+    }
+
+    private func prepare() throws {
         guard !inbox.removed else { throw HIDError.deviceNotFound }
         if !checked {
             let seq = nextSequence()
-            try exchange(FiioProtocol.preflight(sequence: seq), sequence: seq, preflight: true)
+            _ = try exchange(FiioProtocol.preflight(sequence: seq), sequence: seq, preflight: true)
             checked = true
         }
-        let seq = nextSequence()
-        try exchange(FiioProtocol.report(command, sequence: seq), sequence: seq, preflight: false)
     }
 
-    private func exchange(_ report: [UInt8], sequence: UInt8, preflight: Bool) throws {
+    private func exchange(_ report: [UInt8], sequence: UInt8, preflight: Bool, checkHeader: Bool = true) throws -> [UInt8] {
         inbox.reports.removeAll()
         let status = report.withUnsafeBufferPointer {
             IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 1, $0.baseAddress!, report.count)
@@ -90,7 +107,14 @@ public final class FiioHID {
             guard !inbox.removed else { throw HIDError.deviceNotFound }
             while !inbox.reports.isEmpty {
                 let (id, bytes) = inbox.reports.removeFirst()
-                if try FiioProtocol.accepts(bytes, id: id, sequence: sequence, preflight: preflight) { return }
+                if !checkHeader {
+                    guard id == 1, bytes.count == 32, bytes[0] == 1, bytes[7] == sequence else { continue }
+                    guard bytes[8] == 8 else { throw ProtocolError.invalidResponse }
+                    return Array(bytes[9..<17])
+                }
+                if try FiioProtocol.accepts(bytes, id: id, sequence: sequence, preflight: preflight) {
+                    return preflight ? Array(bytes[9..<17]) : []
+                }
             }
             CFRunLoopRunInMode(.defaultMode, 0.05, true)
         }
