@@ -17,9 +17,14 @@ não é a saída padrão. Conceda Acessibilidade e, quando solicitado,
 Monitoramento de Entrada. Secure Input pode impedir as teclas de volume;
 o atalho usa Carbon e pode conflitar com outro app.
 
-O app consulta o estado a cada dois segundos enquanto o K11 é a saída padrão,
-ao abrir o menu e após comandos. Falhas interrompem a consulta automática e
-limpam o estado; use Atualizar para tentar novamente. Uma resposta de escrita
+Por padrão a leitura automática fica desativada: use Atualizar para consultar
+o estado. Ative **Leitura automática** no menu para consultar a cada dois
+segundos enquanto o K11 é a saída padrão, ao abrir o menu e após comandos.
+A preferência fica salva. Com a leitura automática desativada, o estado é
+limpo após cada comando e o slider e seletor exigem uma nova leitura manual.
+Falhas interrompem a consulta automática e limpam o estado; use Atualizar para
+tentar novamente. Antes de cada operação, inclusive comandos, o app ainda faz
+uma leitura de controle da EEPROM. Uma resposta de escrita
 confirma a ponte, não a execução pelo aparelho: o valor lido pode mudar
 posteriormente. Comandos não são repetidos automaticamente após timeout.
 Passos são serializados; o slider envia o novo valor ao soltar. Na troca de

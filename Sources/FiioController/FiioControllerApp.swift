@@ -17,6 +17,7 @@ struct FiioControllerApp: App {
 final class Model: ObservableObject {
     @Published private(set) var state: DeviceState?
     @Published private(set) var status = "Estado desconhecido"
+    @Published private(set) var automaticRead = UserDefaults.standard.object(forKey: "automaticRead") as? Bool ?? false
     private let controller = Controller()
     private let hud = DirectionHUD()
     private let betterDisplay = BetterDisplayOSD()
@@ -44,8 +45,16 @@ final class Model: ObservableObject {
 
     func refresh(force: Bool = false, afterAction: Bool = false) {
         if force { blocked = false }
-        guard (active || force || afterAction), !blocked, !busy, queue.isEmpty else { return }
+        guard (force || automaticRead), (active || force || afterAction),
+              !blocked, !busy, queue.isEmpty else { return }
         execute(.read, show: false)
+    }
+
+    func setAutomaticRead(_ enabled: Bool) {
+        automaticRead = enabled
+        UserDefaults.standard.set(enabled, forKey: "automaticRead")
+        if enabled { refresh(force: true) }
+        else { status = state == nil ? "Leitura automática desativada" : "Última leitura" }
     }
 
     func command(_ command: Command, show: Bool = false) {
@@ -87,7 +96,7 @@ final class Model: ObservableObject {
                 if let newState {
                     let previous = self.state
                     self.state = newState
-                    self.status = "Conectado"
+                    self.status = self.automaticRead ? "Conectado" : "Última leitura"
                     if self.showNextRead || (!self.awaitingCommandRead && self.primed && previous != newState) {
                         let routeChanged = previous?.output != newState.output
                         self.showHUD(newState, routeOnly: routeChanged)
@@ -96,12 +105,20 @@ final class Model: ObservableObject {
                     self.awaitingCommandRead = false
                     self.primed = true
                 } else {
-                    self.awaitingCommandRead = true
-                    self.showNextRead = self.showNextRead || show
+                    if self.automaticRead {
+                        self.awaitingCommandRead = true
+                        self.showNextRead = self.showNextRead || show
+                    } else {
+                        self.state = nil
+                        self.primed = false
+                        self.awaitingCommandRead = false
+                        self.showNextRead = false
+                        self.status = "Estado desconhecido; clique em Atualizar"
+                    }
                 }
                 if !self.queue.isEmpty {
                     self.drain()
-                } else if newState == nil {
+                } else if newState == nil && self.automaticRead {
                     // Give the firmware's interface queue time to apply the action.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                         self?.refresh(afterAction: true)
@@ -225,10 +242,15 @@ struct MenuView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(model.state == nil)
+            Toggle("Leitura automática", isOn: Binding(
+                get: { model.automaticRead },
+                set: { model.setAutomaticRead($0) }
+            ))
+            .toggleStyle(.switch)
             Text("⌃⌥⌘O alterna a saída").font(.caption).foregroundStyle(.secondary)
         }
         .padding(16).frame(width: 320)
-        .onAppear { model.refresh(force: true) }
+        .onAppear { model.refresh(afterAction: true) }
     }
 
 }
@@ -241,25 +263,36 @@ final class DirectionHUD {
         dismiss?.cancel()
         panel?.orderOut(nil)
         let label = NSTextField(labelWithString: message)
-        label.font = .systemFont(ofSize: 16, weight: .medium)
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
         label.textColor = .white
-        label.alignment = .center
-        label.frame = NSRect(x: 12, y: 15, width: 176, height: 22)
-        let view = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 200, height: 52))
+        label.lineBreakMode = .byTruncatingTail
+        let symbol: String
+        if message == "Volume ↑" { symbol = "speaker.wave.3.fill" }
+        else if message == "Volume ↓" { symbol = "speaker.wave.1.fill" }
+        else if message == "Alternar saída" { symbol = "arrow.left.arrow.right" }
+        else { symbol = "speaker.wave.2.fill" }
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        icon.contentTintColor = .white
+        icon.frame = NSRect(x: 15, y: 12, width: 20, height: 20)
+        label.frame = NSRect(x: 43, y: 12, width: 119, height: 20)
+        let view = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 178, height: 44))
         view.material = .hudWindow
         view.state = .active
         view.wantsLayer = true
-        view.layer?.cornerRadius = 14
+        view.layer?.cornerRadius = 22
+        view.addSubview(icon)
         view.addSubview(label)
         let panel = NSPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .statusBar
+        panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = view
         if let screen = NSScreen.main {
-            panel.setFrameOrigin(NSPoint(x: screen.frame.midX - 100, y: screen.visibleFrame.maxY - 68))
+            panel.setFrameOrigin(NSPoint(x: screen.frame.midX - 89, y: screen.visibleFrame.maxY - 60))
         }
         panel.orderFrontRegardless()
         self.panel = panel
