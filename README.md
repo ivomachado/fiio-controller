@@ -1,8 +1,37 @@
 # FiioController
 
-App macOS de barra de menu para o FiiO K11 R2R com o protocolo HID de leitura
-de estado, seleção de saída e ajuste exato de volume 0–99. Não instala nem
-verifica firmware e não modifica o fluxo de áudio.
+Experimental macOS menu-bar controller for the FiiO K11 R2R. It uses a
+custom HID protocol to read device state, select an output and set local
+volume. It does not install or verify firmware and does not modify the audio
+stream.
+
+> **Safety and compatibility:** This app requires a compatible, modified GD32
+> application firmware; the stock firmware does not implement these custom
+> commands. The app cannot identify or verify the installed firmware. The
+> firmware and readback protocol are experimental: repeated device freezes
+> have been reported, recovery from a failed boot has not been established,
+> and further device reads and writes are suspended pending investigation.
+> Do not use this app on the device until those issues have been investigated.
+> Every operation, including a command, performs an EEPROM read preflight,
+> even when automatic state reading is disabled. See the
+> [firmware investigation](https://github.com/ivomachado/fiio-k11-r2r-investigation)
+> for evidence and current limitations.
+
+On December 29, 2026, the owner reported daily use of the most recently
+generated firmware image and no freezes in the preceding few days. The latest
+image added and sent is
+`M79-HID-ONLY-LATE-IRQ-OFFLINE-UNVERIFIED.hex`; flash contents were not
+independently read back. This does not prove recovery or rule out freezes.
+
+The experimental firmware may disable USB volume attenuation. A command may
+set the active output to **99**; zero is not confirmed to be silent and mute
+has not been validated end to end. Disconnect or mute headphones and
+amplifiers during initial testing; use an independent amplifier power switch
+or mute, not device or macOS mute.
+
+## Build
+
+Requires macOS and a Swift toolchain. From the repository root:
 
 ```sh
 swift test
@@ -10,26 +39,28 @@ sh Scripts/make-app.sh
 open .build/release/FiioController.app
 ```
 
-O menu mostra a saída e o volume lidos do aparelho, oferece um slider 0–99 e
-seleção PO/LO SE. As teclas de volume enviam passos do knob quando o K11 é a
-saída padrão; mute passa para o macOS. ⌃⌥⌘O envia toggle mesmo quando o K11
-não é a saída padrão. Conceda Acessibilidade e, quando solicitado,
-Monitoramento de Entrada. Secure Input pode impedir as teclas de volume;
-o atalho usa Carbon e pode conflitar com outro app.
+## Intended behavior
 
-Por padrão a leitura automática fica desativada: use Atualizar para consultar
-o estado. Ative **Leitura automática** no menu para consultar a cada dois
-segundos enquanto o K11 é a saída padrão, ao abrir o menu e após comandos.
-A preferência fica salva. Com a leitura automática desativada, o estado é
-limpo após cada comando e o slider e seletor exigem uma nova leitura manual.
-Falhas interrompem a consulta automática e limpam o estado; use Atualizar para
-tentar novamente. Antes de cada operação, inclusive comandos, o app ainda faz
-uma leitura de controle da EEPROM. Uma resposta de escrita
-confirma a ponte, não a execução pelo aparelho: o valor lido pode mudar
-posteriormente. Comandos não são repetidos automaticamente após timeout.
-Passos são serializados; o slider envia o novo valor ao soltar. Na troca de
-saída o app não envia o volume anterior.
+The menu displays the output and volume read from the device and offers a
+0–99 slider and PO/LO SE selection. Volume keys send knob steps when the K11
+is the default output; mute passes through to macOS. Control-Option-Command-O
+sends a toggle even when the K11 is not the default output. Grant Accessibility
+and, when prompted, Input Monitoring permissions. Secure Input may block
+volume keys; the Carbon shortcut may conflict with another app.
 
-O OSD usa BetterDisplay quando disponível, com HUD interno como fallback.
-No BetterDisplay, ative a integração por notificações e CLI. O áudio analógico,
-mute e comportamento de silêncio no nível zero não são garantidos pelo app.
+Automatic state reading is disabled by default. **Atualizar** (Refresh)
+requests a manual read; enabling **Leitura automática** (Automatic reading)
+polls every two seconds while the K11 is
+the default output, on menu opening and after commands. The preference is
+saved. With polling disabled, commands clear the state and the slider and
+selector require a fresh manual read. Failures stop polling and clear state.
+These settings do not eliminate the EEPROM preflight mentioned above.
+
+HID operations are serialized. A write response confirms a response from the
+bridge, not execution by the device; commands are not retried automatically
+after a timeout. The slider sends its value on release, and output switching
+does not replay the previous volume.
+
+The OSD uses BetterDisplay when available, otherwise an internal HUD. Enable
+notifications and CLI integration in BetterDisplay. Analog audio behavior,
+mute and silence at level zero are not guaranteed.

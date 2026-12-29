@@ -1,5 +1,11 @@
 # Control behavior
 
+**Experimental:** Compatible modified GD32 firmware is required and is not
+verified by the app. Device freezes have been reported; reads and writes are
+suspended pending investigation. Even with automatic polling disabled, every
+operation performs an EEPROM read preflight. See the [README](../README.md)
+and the [firmware investigation](https://github.com/ivomachado/fiio-k11-r2r-investigation).
+
 - Automatic state reading is opt-in and persisted. When enabled, reads occur on
   menu open, after commands and every two seconds while the K11 is the default
   output. When disabled, only explicit refresh reads state; a successful command
